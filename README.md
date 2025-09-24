@@ -1,81 +1,222 @@
-Snake Game — Arduino OLED + Joystick
+//Part of this code was written with the help of AI
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 
-A simple Snake Game built using Arduino, displayed on a 128x64 OLED display, and controlled with a joystick module.
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
-This project demonstrates how to create a retro game on embedded hardware using minimal components.
+// Joystick pins
+#define JOY_X A0
+#define JOY_Y A1
+#define JOY_SW 2
 
-🎮 Features
+// Buzzer pin
+#define BUZZER_PIN 3
 
-Runs on Arduino Nano/Uno/ESP boards.
+// Game settings
+#define SNAKE_BLOCK_SIZE 4
+#define MAX_SNAKE_LENGTH 64
+#define HEADER_HEIGHT 10
 
-Displayed on a 128x64 I2C OLED screen.
+enum Direction { UP, DOWN, LEFT, RIGHT };
+Direction currentDirection = RIGHT;
 
-Controlled with a joystick module.
+int snakeX[MAX_SNAKE_LENGTH];
+int snakeY[MAX_SNAKE_LENGTH];
+int snakeLength = 3;
 
-Snake grows when eating food.
+int foodX, foodY;
+int score = 0;
+bool isPaused = false;
+bool buttonState = HIGH;
+unsigned long startTime;
 
-Score tracking system.
+// Music
+const int melodyNotes[] = {
+  659, 659, 0, 659, 0, 523, 659, 784, 0, 392
+};
+const int melodyDurations[] = {
+  150, 150, 150, 150, 150, 150, 150, 300, 150, 300
+};
+const int melodyLength = sizeof(melodyNotes) / sizeof(melodyNotes[0]);
 
-Game Over screen with restart option.
+unsigned long musicTimer = 0;
+int currentNoteIndex = 0;
 
-🛠️ Components Used
+void spawnFood() {
+  int gridWidth = SCREEN_WIDTH / SNAKE_BLOCK_SIZE;
+  int gridHeight = (SCREEN_HEIGHT - HEADER_HEIGHT) / SNAKE_BLOCK_SIZE;
+  foodX = random(0, gridWidth) * SNAKE_BLOCK_SIZE;
+  foodY = HEADER_HEIGHT + random(0, gridHeight) * SNAKE_BLOCK_SIZE;
+}
 
-Arduino Nano / Uno / ESP32 (any compatible board)
+void beep(int duration, int frequency) {
+  tone(BUZZER_PIN, frequency);
+  delay(duration);
+  noTone(BUZZER_PIN);
+}
 
-OLED Display (128x64, I2C)
+void playBackgroundMusic() {
+  unsigned long currentMillis = millis();
+  if (currentMillis - musicTimer >= melodyDurations[currentNoteIndex]) {
+    noTone(BUZZER_PIN);
+    if (melodyNotes[currentNoteIndex] != 0) {
+      tone(BUZZER_PIN, melodyNotes[currentNoteIndex]);
+    }
+    musicTimer = currentMillis;
+    currentNoteIndex++;
+    if (currentNoteIndex >= melodyLength) currentNoteIndex = 0;
+  }
+}
 
-Joystick Module
+void setup() {
+  pinMode(JOY_SW, INPUT_PULLUP);
+  pinMode(BUZZER_PIN, OUTPUT);
+  randomSeed(analogRead(0));
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  display.clearDisplay();
+  display.display();
 
-Breadboard & Jumper Wires
+  for (int i = 0; i < snakeLength; i++) {
+    snakeX[i] = 20 - i * SNAKE_BLOCK_SIZE;
+    snakeY[i] = HEADER_HEIGHT + SNAKE_BLOCK_SIZE;
+  }
 
-Power Source (USB or Battery)
+  spawnFood();
+  startTime = millis();
+  musicTimer = millis();
+  currentNoteIndex = 0;
+  if (melodyNotes[0] != 0) tone(BUZZER_PIN, melodyNotes[0]);
+}
 
-⚡ Circuit Connections
+void loop() {
+  // Pause toggle with debounce
+  bool currentButtonState = digitalRead(JOY_SW);
+  if (buttonState == HIGH && currentButtonState == LOW) {
+    isPaused = !isPaused;
+    beep(100, isPaused ? 400 : 800);
+    delay(200); // debounce
+  }
+  buttonState = currentButtonState;
 
-OLED (I2C) → Arduino
+  if (isPaused) {
+    noTone(BUZZER_PIN);
+    displayPause();
+    return;
+  }
 
-VCC → 5V
+  // Music
+  playBackgroundMusic();
 
-GND → GND
+  // Read joystick
+  int xVal = analogRead(JOY_X);
+  int yVal = analogRead(JOY_Y);
+  if (xVal < 400 && currentDirection != RIGHT) currentDirection = LEFT;
+  else if (xVal > 600 && currentDirection != LEFT) currentDirection = RIGHT;
+  else if (yVal < 400 && currentDirection != DOWN) currentDirection = UP;
+  else if (yVal > 600 && currentDirection != UP) currentDirection = DOWN;
 
-SDA → A4 (for Arduino Uno/Nano)
+  // Move snake
+  for (int i = snakeLength - 1; i > 0; i--) {
+    snakeX[i] = snakeX[i - 1];
+    snakeY[i] = snakeY[i - 1];
+  }
 
-SCL → A5 (for Arduino Uno/Nano)
+  switch (currentDirection) {
+    case UP:    snakeY[0] -= SNAKE_BLOCK_SIZE; break;
+    case DOWN:  snakeY[0] += SNAKE_BLOCK_SIZE; break;
+    case LEFT:  snakeX[0] -= SNAKE_BLOCK_SIZE; break;
+    case RIGHT: snakeX[0] += SNAKE_BLOCK_SIZE; break;
+  }
 
-Joystick → Arduino
+  // Wall collision
+  if (snakeX[0] < 0 || snakeX[0] >= SCREEN_WIDTH ||
+      snakeY[0] < HEADER_HEIGHT || snakeY[0] >= SCREEN_HEIGHT) {
+    gameOver();
+    return;
+  }
 
-VCC → 5V
+  // Self collision
+  for (int i = 1; i < snakeLength; i++) {
+    if (snakeX[0] == snakeX[i] && snakeY[0] == snakeY[i]) {
+      gameOver();
+      return;
+    }
+  }
 
-GND → GND
+  // Food collision
+  if (snakeX[0] == foodX && snakeY[0] == foodY) {
+    if (snakeLength < MAX_SNAKE_LENGTH) snakeLength++;
+    score++;
+    beep(100, 1000);
+    spawnFood();
+  }
 
-VRx → A0
+  // === Drawing ===
+  display.clearDisplay();
 
-VRy → A1
+  // Header: Score & Time
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
+  display.print("Score: ");
+  display.print(score);
+  display.setCursor(70, 0);
+  unsigned long elapsedSeconds = (millis() - startTime) / 1000;
+  display.print("Time: ");
+  display.print(elapsedSeconds);
 
-SW → D2 (Button press, optional)
+  // Draw game boundary
+  display.drawRect(0, HEADER_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT - HEADER_HEIGHT, SSD1306_WHITE);
 
-▶️ How to Run
+  // Draw food
+  display.fillRect(foodX, foodY, SNAKE_BLOCK_SIZE, SNAKE_BLOCK_SIZE, SSD1306_WHITE);
 
-Open snake_game.ino in Arduino IDE.
+  // Draw snake
+  for (int i = 0; i < snakeLength; i++) {
+    display.fillRect(snakeX[i], snakeY[i], SNAKE_BLOCK_SIZE, SNAKE_BLOCK_SIZE, SSD1306_WHITE);
+  }
 
-Select the correct Board and Port.
+  display.display();
+  delay(100);
+}
 
-Install required libraries:
+void displayPause() {
+  display.setTextSize(2);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(25, 25);
+  display.clearDisplay();
+  display.println("PAUSED");
+  display.display();
+}
 
-Adafruit_GFX
+void gameOver() {
+  noTone(BUZZER_PIN);
+  beep(500, 200);
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(30, 20);
+  display.println("GAME OVER");
+  display.setCursor(20, 35);
+  display.print("Score: ");
+  display.println(score);
+  display.display();
+  delay(3000);
 
-Adafruit_SSD1306
-
-Upload the code to your Arduino.
-
-Connect joystick → Use it to control the snake on the OLED.
-
-🤝 Contribution
-
-Feel free to fork and improve the game (add sound, levels, speed, etc.).
-
-Submit issues or pull requests with clear descriptions.
-
-📜 License
-
-This project is licensed under the MIT License — free to use, modify, and distribute.
+  // Reset game
+  snakeLength = 3;
+  for (int i = 0; i < snakeLength; i++) {
+    snakeX[i] = 20 - i * SNAKE_BLOCK_SIZE;
+    snakeY[i] = HEADER_HEIGHT + SNAKE_BLOCK_SIZE;
+  }
+  score = 0;
+  startTime = millis();
+  currentDirection = RIGHT;
+  spawnFood();
+  musicTimer = millis();
+  currentNoteIndex = 0;
+  if (melodyNotes[0] != 0) tone(BUZZER_PIN, melodyNotes[0]);
+}
